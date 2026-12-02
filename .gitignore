@@ -1,0 +1,19 @@
+# Dependencias y artefactos de construcción
+node_modules/
+dist/
+.wrangler/
+*.log
+
+# Entorno y secretos — NUNCA se versionan
+.env
+.env.*
+!.env.example
+.dev.vars
+.dev.vars.*
+*secrets*.json
+
+# Documentos internos de trabajo (no se publican)
+MCP-Carriersfy-Preparacion.md
+
+# Sistema
+.DS_Store

@@ -1,0 +1,54 @@
+# ════════════════════════════════════════════════════════════════════════════
+# Worker «carriersfy-mcp» — MCP de Carriersfy SI Factory en Cloudflare
+# Workers (misma cuenta de la casa que «sofify-factory-runtime»).
+#
+# Despliegue (UN comando, desde esta carpeta, con una sesión de Cloudflare
+# con permisos completos — ver deploy/RUNBOOK.md):
+#
+#     npx wrangler deploy
+#
+# Desarrollo local:  npx wrangler dev
+# ════════════════════════════════════════════════════════════════════════════
+
+name = "carriersfy-mcp"
+main = "src/worker.ts"
+compatibility_date = "2026-01-01"
+# node:crypto (hashes/random del almacén OAuth), Buffer y process.env.
+compatibility_flags = ["nodejs_compat"]
+
+# Custom Domain: al desplegar, Cloudflare crea el registro DNS de
+# mcp.carriersfy.ai apuntando a este Worker (no hace falta DNS manual).
+routes = [{ pattern = "mcp.carriersfy.ai", custom_domain = true }]
+
+# Variables NO secretas. Los secretos van con `wrangler secret put <NOMBRE>`
+# (nunca en este archivo):
+#   OAUTH_JWK_PRIVATE            JWK privado RS256 (secreto)
+#   OAUTH_JWK_PUBLIC             JWK público RS256
+#   OAUTH_IDENTITIES             identidades y ubicaciones ligadas (JSON)
+#   OAUTH_DEV_USERS              usuarios del login local del consentimiento (JSON)
+#   GHL_TENANT_ZERO_ACCESS_TOKEN token de ubicación del tenant cero (HighLevel)
+#   SUPABASE_URL                 (futuro: almacén de la casa)
+#   SUPABASE_SERVICE_ROLE_KEY    (futuro: almacén de la casa)
+# MCP_DEV_TOKENS: NO definir en producción (vía heredada del andamiaje).
+[vars]
+PUBLIC_BASE_URL = "https://mcp.carriersfy.ai"
+OAUTH_ACCESS_TOKEN_TTL_SECONDS = "3600"
+# Ubicaciones de HighLevel por tenant: tenantId -> ghl_location_id (no es secreto).
+MCP_TENANT_LOCATIONS = "{\"cfsif\":\"UXymvK0RPNvxAukFreXr\"}"
+
+# Almacén OAuth COMPARTIDO de producción: un Durable Object global
+# (src/oauth/do-store.ts). Se usa DO y no KV porque el token de la casa no
+# tiene el permiso «Workers KV Storage» (crear/listar namespaces KV da
+# Authentication error 10000) y los DO nacen con Workers Scripts: Edit.
+# Si el token gana ese permiso, basta añadir el binding [[kv_namespaces]]
+# MCP_KV: worker.ts prefiere KvOAuthStore automáticamente.
+[durable_objects]
+bindings = [{ name = "OAUTH_DO", class_name = "OAuthStoreDO" }]
+
+[[migrations]]
+tag = "v1-oauth-store-do"
+new_sqlite_classes = ["OAuthStoreDO"]
+
+# Pendiente (otra fase): el almacén de la casa sigue en memoria a propósito
+# (solo lectura, sembrado idéntico por isolate); su destino es Supabase.
+# La auditoría en Workers sale por console.log (Logs/Logpush).

@@ -1,0 +1,14 @@
+# ════════════════════════════════════════════════════════════════════════════
+# PUNTERO — el wrangler.toml OPERATIVO vive en la raíz del servidor:
+#
+#     ../wrangler.toml      (Worker «carriersfy-mcp», main = src/worker.ts)
+#
+# El puerto a Cloudflare Workers ya está hecho (src/worker.ts) y probado en
+# local con wrangler dev (ver ../PRUEBA-LOCAL.md, sección «Workers»). El
+# despliegue es un solo comando desde la carpeta del servidor:
+#
+#     npx wrangler deploy
+#
+# Este archivo se conserva solo como referencia histórica de la fase en que
+# el puerto estaba pendiente; NO desplegar desde aquí.
+# ════════════════════════════════════════════════════════════════════════════

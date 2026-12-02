@@ -23,6 +23,8 @@ import { SampleDataProvider } from "./data/sample-provider.js";
 import { InMemoryHouseStore } from "./data/house-store.js";
 import { HybridDataProvider } from "./data/ghl-provider.js";
 import { registerReadOnlyTools } from "./tools/register.js";
+import { PRIVACY_HTML, SUPPORT_HTML } from "./pages.js";
+import { ICON_PNG } from "./icon.js";
 
 /**
  * Entrada de Cloudflare Workers del MCP de Carriersfy (Worker
@@ -187,6 +189,33 @@ export default {
       });
     }
 
+    // Páginas públicas del servidor (paquete del Claude Connectors
+    // Directory): privacidad y soporte específicos del MCP.
+    if (method === "GET" && (path === "/privacy" || path === "/support")) {
+      return new Response(path === "/privacy" ? PRIVACY_HTML : SUPPORT_HTML, {
+        status: 200,
+        headers: { "content-type": "text/html; charset=utf-8" },
+      });
+    }
+
+    // Icono público del servidor (mismo paquete del Directory, que solo
+    // acepta iconos por URL pública): los bytes exactos del emblema
+    // oficial 512×512 de src/icon.ts, también como favicon. HEAD entra
+    // igual: los rastreadores comprueban el icono sin descargarlo (el
+    // runtime descarta el cuerpo en las respuestas HEAD).
+    if (
+      (method === "GET" || method === "HEAD") &&
+      (path === "/icon.png" || path === "/favicon.ico")
+    ) {
+      return new Response(ICON_PNG, {
+        status: 200,
+        headers: {
+          "content-type": "image/png",
+          "cache-control": "public, max-age=86400",
+        },
+      });
+    }
+
     // Servidor de autorización OAuth 2.1 (mismos handlers que en Node).
     const route = rt.oauthRoutes.find(
       (r) => r.method === method && r.path === path,
@@ -235,7 +264,12 @@ export default {
         );
       }
 
-      const server = new McpServer({ name: "carriersfy-mcp", version: "0.2.0" });
+      const server = new McpServer({
+        name: "carriersfy-mcp",
+        version: "0.2.0",
+        title: "Carriersfy SI Factory MCP",
+        websiteUrl: "https://carriersfy.ai",
+      });
       registerReadOnlyTools(server, ctx, rt.provider, {});
 
       // Transporte sin estado: cada petición es independiente y el tenant

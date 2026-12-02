@@ -120,6 +120,8 @@ export function registerReadOnlyTools(
     server.registerTool(
       "get_employee_status",
       {
+        title: "Digital Employee Status",
+        annotations: { readOnlyHint: true, destructiveHint: false },
         description:
           "Returns the current status of the authenticated business's Digital Employee: whether it is active or paused (and why), which channels are connected (voice, WhatsApp, SMS, email, web chat), its last activity time, and any open alerts. The business is determined by the access token; this tool cannot query any other business.",
         inputSchema: {},
@@ -138,6 +140,8 @@ export function registerReadOnlyTools(
     server.registerTool(
       "get_minutes_usage",
       {
+        title: "Voice Minutes Usage",
+        annotations: { readOnlyHint: true, destructiveHint: false },
         description:
           "Returns the authenticated business's Digital Employee voice-minutes usage for the current billing cycle: plan name, cycle dates, minutes used, plan limit, percentage used, projected end-of-cycle minutes, and whether usage is close to the plan limit (nearLimit). The business is determined by the access token.",
         inputSchema: {},
@@ -156,6 +160,8 @@ export function registerReadOnlyTools(
     server.registerTool(
       "list_recent_leads",
       {
+        title: "Recent Leads",
+        annotations: { readOnlyHint: true, destructiveHint: false },
         description:
           "Lists the most recent leads captured for the authenticated business by its Digital Employee: name, date received, channel, and status. This is the new-customer evidence the employee generates. Optional parameters: limit (1-50, default 10) and days (1-90, default 30). The business is determined by the access token.",
         inputSchema: {
@@ -180,6 +186,8 @@ export function registerReadOnlyTools(
     server.registerTool(
       "list_recent_conversations",
       {
+        title: "Recent Conversations",
+        annotations: { readOnlyHint: true, destructiveHint: false },
         description:
           "Lists recent conversations of the authenticated business with a short summary for each: contact name, channel, last message time, who answered (employee, human, or waiting), waiting time when applicable, and topic. Optional parameters: limit (1-50, default 10) and onlyWaiting (boolean, default false) to list only conversations still waiting for a reply. The business is determined by the access token.",
         inputSchema: {
@@ -204,6 +212,8 @@ export function registerReadOnlyTools(
     server.registerTool(
       "list_appointments",
       {
+        title: "Appointments",
+        annotations: { readOnlyHint: true, destructiveHint: false },
         description:
           "Lists appointments of the authenticated business for a time range: 'today', 'next_7_days' (default), or 'next_30_days'. Each appointment includes client name, service, start time, and status. The business is determined by the access token.",
         inputSchema: {
@@ -229,6 +239,8 @@ export function registerReadOnlyTools(
     server.registerTool(
       "get_deployment_status",
       {
+        title: "Deployment Status",
+        annotations: { readOnlyHint: true, destructiveHint: false },
         description:
           "Returns which of Carriersfy's 8 factory stages (1 Design, 2 Train, 3 Integrate, 4 Test, 5 Certify, 6 Deploy, 7 Monitor, 8 Improve) the authenticated business's Digital Employee is currently in, the state of every stage, and what is still required to advance. The business is determined by the access token.",
         inputSchema: {},
@@ -250,6 +262,8 @@ export function registerReadOnlyTools(
     server.registerTool(
       "get_activation_checklist",
       {
+        title: "Activation Checklist",
+        annotations: { readOnlyHint: true, destructiveHint: false },
         description:
           "Returns the activation checklist of the authenticated business: each setup item (phone number, connected channels, calendar, business hours, knowledge base), whether it is complete or pending, and who owns each pending item (the client or Carriersfy). The business is determined by the access token.",
         inputSchema: {},

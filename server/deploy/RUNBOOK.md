@@ -7,7 +7,16 @@ conector (5 permisos exactos). Wrangler operado con el sustituto `hsurr:`
 en `CLOUDFLARE_API_TOKEN` (Sentinel lo intercambia al salir a
 api.cloudflare.com) — ruta probada con `whoami`, `secret put` ×4 y
 `deploy`. Worker «carriersfy-mcp» versión actual
-`22873056-6116-4d20-ae9e-edfc1fa4366f`; el Custom Domain creó el DNS de
+`e4b54207-8e48-4ad3-94ca-21a66a1450b1` (redespliegue 2026-12-02 ~00:20 EST:
+ruta pública del icono del listing — GET/HEAD `/icon.png` y
+`/favicon.ico` sirven los bytes exactos del emblema oficial 512×512
+desde `src/icon.ts`, sha256
+`39ce508c1b16db4145f760d9db3f012ed31017532b5fa304f7448add2c938ad1`,
+verificado byte a byte contra `documentacion/icono-listing.png`;
+antes, 2026-12-02 ~00:00 EST, la `36ce3f71…` redesplegó el código de
+c027e16 con la auditoría de TTL de la cadena OAuth verificada en vivo a
+ritmo humano — pendiente 600 s, sesión de consentimiento 600 s, código
+300 s; flujo completo con 240 s + 120 s de demoras OK); el Custom Domain creó el DNS de
 mcp.carriersfy.ai solo. Verificación: `/health` OK (runtime
 cloudflare-workers, signingKey configured, **oauthStore:
 "durable-object"**, tenantZeroLive: false — falta el token GHL del

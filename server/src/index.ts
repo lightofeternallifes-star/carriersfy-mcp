@@ -82,7 +82,12 @@ app.post("/mcp", async (req: Request, res: Response) => {
     return;
   }
 
-  const server = new McpServer({ name: "carriersfy-mcp", version: "0.2.0" });
+  const server = new McpServer({
+    name: "carriersfy-mcp",
+    version: "0.2.0",
+    title: "Carriersfy SI Factory MCP",
+    websiteUrl: "https://carriersfy.ai",
+  });
   registerReadOnlyTools(server, ctx, provider, {
     auditSink: config.auditLogFile
       ? (line) => appendFileSync(config.auditLogFile as string, line + "\n")

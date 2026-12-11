@@ -107,11 +107,16 @@ class GhlClient {
         locationId: this.opts.locationId,
         pageLimit: opts.limit,
         sort: [{ field: "dateAdded", direction: "desc" }],
+        // Forma verificada contra la API real (2026-12-11): el operador
+        // ">=" NO existe en la búsqueda v2 (422) y `gte` no se acepta para
+        // dateAdded; el filtro de fecha válido es operator "range" con
+        // value {gte, lte} en epoch ms. Con él la API da el `total` real
+        // del periodo y pagina con searchAfter sin solape.
         filters: [
           {
             field: "dateAdded",
-            operator: ">=",
-            value: new Date(opts.sinceMs).toISOString(),
+            operator: "range",
+            value: { gte: opts.sinceMs, lte: Date.now() },
           },
         ],
         ...(opts.searchAfter ? { searchAfter: opts.searchAfter } : {}),
@@ -138,13 +143,16 @@ class GhlClient {
 
   /**
    * Una página de la búsqueda de conversaciones. Pagina con el parámetro
-   * `startAfterId` de la API. El `total` se pasa SOLO si la respuesta lo
-   * trae como número; si no viene, total=null (no disponible), jamás una
-   * estimación.
+   * `startAfterDate` (epoch ms del lastMessageDate del último registro de
+   * la página anterior) — verificado contra la API real el 2026-12-11:
+   * `startAfterId` es ignorado por la API (devuelve la página 1 otra vez),
+   * `startAfterDate` pagina con 0 solape. El `total` se pasa SOLO si la
+   * respuesta lo trae como número; si no viene, total=null (no
+   * disponible), jamás una estimación.
    */
   async searchConversationsPage(opts: {
     limit: number;
-    startAfterId?: string;
+    startAfterDate?: number;
   }): Promise<{ rows: Record<string, unknown>[]; total: number | null }> {
     const qs = new URLSearchParams({
       locationId: this.opts.locationId,
@@ -152,7 +160,7 @@ class GhlClient {
       sortBy: "last_message_date",
       sortOrder: "desc",
     });
-    if (opts.startAfterId) qs.set("startAfterId", opts.startAfterId);
+    if (opts.startAfterDate) qs.set("startAfterDate", String(opts.startAfterDate));
     const data = await this.get(`/conversations/search?${qs.toString()}`);
     return {
       rows: (data.conversations ?? []) as Record<string, unknown>[],
@@ -172,11 +180,15 @@ class GhlClient {
     startMs: number;
     endMs: number;
   }): Promise<Record<string, unknown>[]> {
+    // Verificado contra la API real (2026-12-11): /calendars/events exige
+    // startTime/endTime en epoch MILISEGUNDOS; con ISO responde 422
+    // («startTime must be epoch milliseconds») — con ISO esta tool
+    // devolvía error contra la API real desde su primera versión.
     const qs = new URLSearchParams({
       locationId: this.opts.locationId,
       calendarId: opts.calendarId,
-      startTime: new Date(opts.startMs).toISOString(),
-      endTime: new Date(opts.endMs).toISOString(),
+      startTime: String(opts.startMs),
+      endTime: String(opts.endMs),
     });
     const data = await this.get(`/calendars/events?${qs.toString()}`);
     return (data.events ?? []) as Record<string, unknown>[];
@@ -386,20 +398,21 @@ export class HybridDataProvider implements DataProvider, SourceAware {
       };
     };
 
-    let startAfterId = opts.cursor
+    let startAfterDate = opts.cursor
       ? decodeConvsCursor(opts.cursor)
       : undefined;
 
     if (!opts.onlyWaiting) {
       const { rows, total } = await client.searchConversationsPage({
         limit: opts.limit,
-        startAfterId,
+        startAfterDate,
       });
       const items = rows.slice(0, opts.limit).map(mapRow);
       const last = rows[rows.length - 1];
+      const lastMs = last ? toMs(last.lastMessageDate) : 0;
       const nextCursor =
-        rows.length >= opts.limit && last && typeof last.id === "string" && last.id !== ""
-          ? encodeConvsCursor(last.id)
+        rows.length >= opts.limit && lastMs > 0
+          ? encodeConvsCursor(lastMs)
           : null;
       return { items, total, nextCursor };
     }
@@ -416,22 +429,23 @@ export class HybridDataProvider implements DataProvider, SourceAware {
     for (let page = 0; page < MAX_PAGES; page++) {
       const { rows } = await client.searchConversationsPage({
         limit: fetchSize,
-        startAfterId,
+        startAfterDate,
       });
       if (rows.length === 0) {
         nextCursor = null;
         break;
       }
-      let lastExaminedId: string | undefined;
+      let lastExaminedMs: number | undefined;
       for (const r of rows) {
-        if (typeof r.id === "string" && r.id !== "") lastExaminedId = r.id;
+        const ms = toMs(r.lastMessageDate);
+        if (ms > 0) lastExaminedMs = ms;
         const mapped = mapRow(r);
         if (mapped.answeredBy === "waiting") items.push(mapped);
         if (items.length >= opts.limit) break;
       }
       const exhausted = rows.length < fetchSize;
       if (items.length >= opts.limit) {
-        nextCursor = lastExaminedId ? encodeConvsCursor(lastExaminedId) : null;
+        nextCursor = lastExaminedMs ? encodeConvsCursor(lastExaminedMs) : null;
         break;
       }
       if (exhausted) {
@@ -441,9 +455,9 @@ export class HybridDataProvider implements DataProvider, SourceAware {
       // Página llena y aún falta: seguir desde la última examinada. Si es
       // la última vuelta del tope, el cursor queda en la última examinada
       // para que el cliente pueda continuar en otra llamada.
-      nextCursor = lastExaminedId ? encodeConvsCursor(lastExaminedId) : null;
-      startAfterId = lastExaminedId;
-      if (!startAfterId) break;
+      nextCursor = lastExaminedMs ? encodeConvsCursor(lastExaminedMs) : null;
+      startAfterDate = lastExaminedMs;
+      if (!startAfterDate) break;
     }
     return { items: items.slice(0, opts.limit), total: null, nextCursor };
   }

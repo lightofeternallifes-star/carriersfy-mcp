@@ -6,8 +6,12 @@
  *  - leads (HighLevel): `sa` = searchAfter de la búsqueda de contactos
  *    (valores del ÚLTIMO registro de la página anterior, en el orden del
  *    sort: [dateAddedMs, id]).
- *  - conversaciones (HighLevel): `after` = id de la última conversación
- *    examinada (parámetro startAfterId de /conversations/search).
+ *  - conversaciones (HighLevel): `afterDate` = lastMessageDate (epoch ms)
+ *    de la última conversación examinada (parámetro startAfterDate de
+ *    /conversations/search — verificado contra la API real el 2026-12-11:
+ *    el parámetro startAfterId existe en la documentación pero la API lo
+ *    IGNORA y devuelve siempre la primera página; startAfterDate sí
+ *    pagina, con 0 solape).
  *  - citas y proveedor de ejemplo: `off` = desplazamiento sobre la lista
  *    completa ya ordenada (la API de calendarios no pagina: se trae el
  *    rango entero y se corta aquí, por eso su `total` es el conteo real).
@@ -22,7 +26,7 @@ interface CursorPayload {
   v: 1;
   tool: CursorTool;
   sa?: [number, string];
-  after?: string;
+  afterDate?: number;
   off?: number;
 }
 
@@ -77,18 +81,18 @@ export function decodeLeadsCursor(raw: string): [number, string] {
   return p.sa;
 }
 
-// ── Conversaciones: startAfterId de HighLevel ────────────────────────────
-export function encodeConvsCursor(afterId: string): string {
-  return encode({ v: 1, tool: "convs", after: afterId });
+// ── Conversaciones: startAfterDate de HighLevel ──────────────────────────
+export function encodeConvsCursor(afterDateMs: number): string {
+  return encode({ v: 1, tool: "convs", afterDate: afterDateMs });
 }
 
-export function decodeConvsCursor(raw: string): string {
+export function decodeConvsCursor(raw: string): number {
   const p = decode(raw);
   expectTool(p, "convs");
-  if (typeof p.after !== "string" || p.after === "") {
+  if (typeof p.afterDate !== "number" || !(p.afterDate > 0)) {
     throw new Error("Cursor de paginación inválido para conversaciones.");
   }
-  return p.after;
+  return p.afterDate;
 }
 
 // ── Desplazamiento (citas en vivo y proveedor de ejemplo) ────────────────

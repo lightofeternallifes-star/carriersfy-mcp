@@ -42,21 +42,39 @@ const stub = createServer((req, res) => {
   res.setHeader("Content-Type", "application/json");
 
   if (url.pathname === "/contacts/search" && req.method === "POST") {
-    // La API real pagina con searchAfter=[dateAddedMs, id] y da el total.
+    // Formas verificadas contra la API real el 2026-12-11: el filtro de
+    // fecha válido es operator "range" con value {gte, lte} en epoch ms
+    // (">=" → 422, "gte" → 422 para dateAdded); pagina con
+    // searchAfter=[dateAddedMs, id] y el total es el del CRITERIO.
     let raw = "";
     req.on("data", (ch) => (raw += ch));
     req.on("end", () => {
       const body = JSON.parse(raw || "{}") as {
         pageLimit?: number;
         searchAfter?: [number, string];
+        filters?: { field: string; operator: string; value: unknown }[];
       };
       let rows = CONTACTS.map((c) => ({ ...c, locationId: LOC }));
+      const dateFilter = (body.filters ?? []).find((f) => f.field === "dateAdded");
+      if (dateFilter) {
+        const v = dateFilter.value as { gte?: number; lte?: number } | null;
+        if (dateFilter.operator !== "range" || !v || typeof v.gte !== "number" || typeof v.lte !== "number") {
+          res.statusCode = 422;
+          res.end(JSON.stringify({ message: ["Invalid Operator or value for field date_added (stub fiel a la API real)"], error: "Unprocessable Entity", statusCode: 422 }));
+          return;
+        }
+        rows = rows.filter((c) => {
+          const ms = Date.parse(c.dateAdded);
+          return ms >= (v.gte as number) && ms <= (v.lte as number);
+        });
+      }
+      const total = rows.length;
       if (body.searchAfter) {
         const idx = rows.findIndex((c) => c.id === body.searchAfter![1]);
         rows = idx >= 0 ? rows.slice(idx + 1) : [];
       }
       const limit = body.pageLimit ?? rows.length;
-      res.end(JSON.stringify({ contacts: rows.slice(0, limit), total: CONTACTS.length }));
+      res.end(JSON.stringify({ contacts: rows.slice(0, limit), total }));
     });
     return;
   }
@@ -91,12 +109,15 @@ const stub = createServer((req, res) => {
           unreadCount: 0,
         },
     ];
-    // La API real pagina con startAfterId y (en esta reproducción) da total.
-    let rows = all;
-    const after = url.searchParams.get("startAfterId");
-    if (after) {
-      const idx = rows.findIndex((c) => c.id === after);
-      rows = idx >= 0 ? rows.slice(idx + 1) : [];
+    // Verificado contra la API real el 2026-12-11: pagina con
+    // startAfterDate (epoch ms, estrictamente anterior en orden desc) y
+    // da total; startAfterId es IGNORADO por la API (no se reproduce).
+    // La API ordena por lastMessageDate DESC: el stub ordena igual (el
+    // arreglo de fixtures NO está en orden de fecha a propósito).
+    let rows = [...all].sort((a, b) => b.lastMessageDate - a.lastMessageDate);
+    const afterDate = Number(url.searchParams.get("startAfterDate") ?? "");
+    if (Number.isFinite(afterDate) && afterDate > 0) {
+      rows = rows.filter((c) => c.lastMessageDate < afterDate);
     }
     const limit = Number(url.searchParams.get("limit") ?? rows.length);
     res.end(JSON.stringify({ conversations: rows.slice(0, limit), total: all.length }));
@@ -109,6 +130,15 @@ const stub = createServer((req, res) => {
     return;
   }
   if (url.pathname === "/calendars/events") {
+    // La API real exige startTime/endTime en epoch ms: con ISO → 422
+    // (verificado el 2026-12-11; el stub lo reproduce tal cual).
+    const st = url.searchParams.get("startTime") ?? "";
+    const en = url.searchParams.get("endTime") ?? "";
+    if (!/^\d+$/.test(st) || !/^\d+$/.test(en)) {
+      res.statusCode = 422;
+      res.end(JSON.stringify({ message: ["startTime must be epoch milliseconds, e.g. 1680373800000", "endTime must be epoch milliseconds, e.g. 1680373800000"], error: "Unprocessable Entity", statusCode: 422 }));
+      return;
+    }
     res.end(JSON.stringify({
       events: [
         {
@@ -175,13 +205,14 @@ try {
   check("conversaciones: total pasado de la API (3)",
     convs.total === 3 && convs.nextCursor === null);
 
-  // Paginación por cursor de conversaciones (startAfterId).
+  // Paginación por cursor de conversaciones (startAfterDate).
   const cp1 = await provider.listRecentConversations("cfsif", { limit: 2, onlyWaiting: false });
   check("conversaciones pág. 1: 2 items, total 3, hay cursor",
     cp1.items.length === 2 && cp1.total === 3 && typeof cp1.nextCursor === "string");
   const cp2 = await provider.listRecentConversations("cfsif", { limit: 2, onlyWaiting: false, cursor: cp1.nextCursor ?? undefined });
-  check("conversaciones pág. 2: 1 item (Cliente Humano), sin cursor",
-    cp2.items.length === 1 && cp2.items[0].contactName === "Cliente Humano" && cp2.nextCursor === null);
+  check("conversaciones pág. 2: 1 item (Cliente Espera, la más antigua), sin cursor ni repetidos",
+    cp2.items.length === 1 && cp2.items[0].contactName === "Cliente Espera" && cp2.nextCursor === null &&
+    ![...cp1.items].some((c) => c.contactName === cp2.items[0].contactName));
 
   const waiting = await provider.listRecentConversations("cfsif", { limit: 10, onlyWaiting: true });
   check("onlyWaiting filtra a 1", waiting.items.length === 1 && waiting.items[0].contactName === "Cliente Espera");

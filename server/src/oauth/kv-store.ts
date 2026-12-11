@@ -5,6 +5,7 @@ import type {
   OAuthStore,
   PendingAuthorization,
   RefreshTokenRecord,
+  RegisterClientInput,
   RegisteredClient,
 } from "./store.js";
 
@@ -85,12 +86,10 @@ export class KvOAuthStore implements OAuthStore {
     await this.kv.put(key, JSON.stringify(value), options);
   }
 
-  async registerClient(
-    c: Omit<RegisteredClient, "clientId" | "createdAt">,
-  ): Promise<RegisteredClient> {
+  async registerClient(c: RegisterClientInput): Promise<RegisteredClient> {
     const client: RegisteredClient = {
       ...c,
-      clientId: `cfsif_${randomUUID().replace(/-/g, "")}`,
+      clientId: c.clientId ?? `cfsif_${randomUUID().replace(/-/g, "")}`,
       createdAt: Date.now(),
     };
     await this.writeJson(`client:${client.clientId}`, client);
@@ -99,6 +98,13 @@ export class KvOAuthStore implements OAuthStore {
 
   async getClient(clientId: string) {
     return this.readJson<RegisteredClient>(`client:${clientId}`);
+  }
+
+  async deleteClient(clientId: string) {
+    const key = `client:${clientId}`;
+    const existed = (await this.kv.get(key)) !== null;
+    if (existed) await this.kv.delete(key);
+    return existed;
   }
 
   async putPending(p: PendingAuthorization) {

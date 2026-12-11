@@ -5,6 +5,7 @@ import type {
   OAuthStore,
   PendingAuthorization,
   RefreshTokenRecord,
+  RegisterClientInput,
   RegisteredClient,
 } from "./store.js";
 
@@ -64,6 +65,7 @@ const GLOBAL_INSTANCE = "oauth-global";
 type StoreOp =
   | "registerClient"
   | "getClient"
+  | "deleteClient"
   | "putPending"
   | "takePending"
   | "putConsentSession"
@@ -135,12 +137,13 @@ export class OAuthStoreDO {
       let result: unknown;
       switch (op) {
         case "registerClient":
-          result = await s.registerClient(
-            args[0] as Omit<RegisteredClient, "clientId" | "createdAt">,
-          );
+          result = await s.registerClient(args[0] as RegisterClientInput);
           break;
         case "getClient":
           result = await s.getClient(args[0] as string);
+          break;
+        case "deleteClient":
+          result = await s.deleteClient(args[0] as string);
           break;
         case "putPending":
           await s.putPending(args[0] as PendingAuthorization);
@@ -212,7 +215,7 @@ export class DoOAuthStore implements OAuthStore {
     return payload.result as T;
   }
 
-  async registerClient(c: Omit<RegisteredClient, "clientId" | "createdAt">) {
+  async registerClient(c: RegisterClientInput) {
     return this.call<RegisteredClient>("registerClient", c);
   }
   async getClient(clientId: string) {
@@ -220,6 +223,9 @@ export class DoOAuthStore implements OAuthStore {
       (await this.call<RegisteredClient | null>("getClient", clientId)) ??
       undefined
     );
+  }
+  async deleteClient(clientId: string) {
+    return this.call<boolean>("deleteClient", clientId);
   }
   async putPending(p: PendingAuthorization) {
     await this.call<null>("putPending", p);

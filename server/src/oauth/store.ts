@@ -76,9 +76,23 @@ export interface ConsentSession {
   expiresAt: number;
 }
 
+/**
+ * Entrada del alta de cliente. `clientId` es opcional: sin él se genera
+ * `cfsif_<uuid>`. Solo el alta ADMINISTRATIVA puede fijarlo (ver server.ts):
+ * hace falta para clientes cuyo ID ya quedó configurado en la aplicación
+ * del cliente (p. ej., el conector de Claude del piloto Brazil Signs,
+ * cuyo client_id tecleó la propia usuaria desde la llave entregada).
+ */
+export type RegisterClientInput = Omit<
+  RegisteredClient,
+  "clientId" | "createdAt"
+> & { clientId?: string };
+
 export interface OAuthStore {
-  registerClient(c: Omit<RegisteredClient, "clientId" | "createdAt">): Promise<RegisteredClient>;
+  registerClient(c: RegisterClientInput): Promise<RegisteredClient>;
   getClient(clientId: string): Promise<RegisteredClient | undefined>;
+  /** Baja de un cliente registrado: true si existía. No toca tokens emitidos. */
+  deleteClient(clientId: string): Promise<boolean>;
   putPending(p: PendingAuthorization): Promise<void>;
   takePending(id: string): Promise<PendingAuthorization | undefined>;
   putConsentSession(s: ConsentSession): Promise<void>;
@@ -110,12 +124,10 @@ export class InMemoryOAuthStore implements OAuthStore {
   private revokedJtis = new Set<string>();
   private familyJtis = new Map<string, Set<string>>();
 
-  async registerClient(
-    c: Omit<RegisteredClient, "clientId" | "createdAt">,
-  ): Promise<RegisteredClient> {
+  async registerClient(c: RegisterClientInput): Promise<RegisteredClient> {
     const client: RegisteredClient = {
       ...c,
-      clientId: `cfsif_${randomUUID().replace(/-/g, "")}`,
+      clientId: c.clientId ?? `cfsif_${randomUUID().replace(/-/g, "")}`,
       createdAt: Date.now(),
     };
     this.clients.set(client.clientId, client);
@@ -123,6 +135,9 @@ export class InMemoryOAuthStore implements OAuthStore {
   }
   async getClient(clientId: string) {
     return this.clients.get(clientId);
+  }
+  async deleteClient(clientId: string) {
+    return this.clients.delete(clientId);
   }
   async putPending(p: PendingAuthorization) {
     this.pending.set(p.id, p);

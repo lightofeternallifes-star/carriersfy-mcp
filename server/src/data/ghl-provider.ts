@@ -1,4 +1,13 @@
 import type { HouseStore } from "./house-store.js";
+import {
+  decodeConvsCursor,
+  decodeLeadsCursor,
+  decodeOffsetCursor,
+  encodeConvsCursor,
+  encodeLeadsCursor,
+  encodeOffsetCursor,
+} from "./pagination.js";
+import type { SampleDataProvider } from "./sample-provider.js";
 import type {
   Appointment,
   AppointmentRange,
@@ -6,6 +15,7 @@ import type {
   DataProvider,
   DataSourceLabel,
   Lead,
+  ListPage,
   SourceAware,
 } from "./provider.js";
 
@@ -16,16 +26,20 @@ import type {
  * En producción el token de cada ubicación lo custodia el backend de la app
  * Carriersfy Connector Platform y este cliente lo recibe por inyección
  * (ghlAccessTokenFor): el token de HighLevel NUNCA sale hacia el cliente de
- * IA ni se presenta fuera de esta capa. En esta fase solo el tenant cero
- * (la ubicación de la propia CFSIF) puede tener token, vía la variable de
- * entorno GHL_TENANT_ZERO_ACCESS_TOKEN.
+ * IA ni se presenta fuera de esta capa. Cada tenant tiene su propia Private
+ * Integration y su propio secreto (tenant cero: GHL_TENANT_ZERO_ACCESS_TOKEN;
+ * Brazil Signs, primer cliente piloto: GHL_BS_ACCESS_TOKEN — ver config.ts).
  *
  * Reparto de fuentes (DISENO.md D6):
  * - Leads, conversaciones y citas → API de HighLevel EN VIVO.
  * - Estado del empleado, minutos, etapa y checklist → almacén de la casa
  *   (HouseStore; destino: tablas mcp_* de Supabase).
- * - Tenant sin token de ubicación → cae al proveedor de ejemplo, y la
- *   envoltura lo declara con dataSource "sample". Jamás se disfraza.
+ * - Tenant demo (con fixture de ejemplo) sin token → proveedor de ejemplo,
+ *   declarado con dataSource "sample".
+ * - Tenant REAL registrado pero aún sin token (piloto pendiente de pegar su
+ *   secreto) → listas VACÍAS con la misma etiqueta "sample": jamás recibe el
+ *   fixture de otro tenant ni datos inventados de su negocio.
+ * - Tenant no registrado → el respaldo lanza error. Jamás se disfraza.
  */
 
 interface GhlClientOpts {
@@ -73,10 +87,21 @@ class GhlClient {
     return (await res.json()) as Record<string, unknown>;
   }
 
-  async searchContacts(opts: {
+  /**
+   * Una página de la búsqueda de contactos. La ruta principal
+   * (/contacts/search) pagina con `searchAfter` y devuelve el `total` real
+   * del criterio; el respaldo clásico (GET /contacts/?limit=100) no pagina
+   * ni da total: se declara con viaSearch=false y total=null, sin inventar.
+   */
+  async searchContactsPage(opts: {
     limit: number;
     sinceMs: number;
-  }): Promise<Record<string, unknown>[]> {
+    searchAfter?: [number, string];
+  }): Promise<{
+    rows: Record<string, unknown>[];
+    total: number | null;
+    viaSearch: boolean;
+  }> {
     try {
       const data = await this.post("/contacts/search", {
         locationId: this.opts.locationId,
@@ -89,28 +114,50 @@ class GhlClient {
             value: new Date(opts.sinceMs).toISOString(),
           },
         ],
+        ...(opts.searchAfter ? { searchAfter: opts.searchAfter } : {}),
       });
       const rows = (data.contacts ?? []) as Record<string, unknown>[];
-      return rows;
+      return {
+        rows,
+        total: typeof data.total === "number" ? data.total : null,
+        viaSearch: true,
+      };
     } catch {
-      // Respaldo: listado clásico + filtrado/orden en cliente.
+      // Respaldo: listado clásico + filtrado/orden en cliente. Solo sirve
+      // la primera ventana (100) y SIN cursor: quien pida página 2 por
+      // esta ruta recibe la primera ventana con nextCursor=null declarado.
       const data = await this.get(
         `/contacts/?locationId=${encodeURIComponent(this.opts.locationId)}&limit=100`,
       );
       const rows = ((data.contacts ?? []) as Record<string, unknown>[])
         .filter((c) => toMs(c.dateAdded) >= opts.sinceMs)
         .sort((a, b) => toMs(b.dateAdded) - toMs(a.dateAdded));
-      return rows.slice(0, opts.limit);
+      return { rows: rows.slice(0, opts.limit), total: null, viaSearch: false };
     }
   }
 
-  async searchConversations(opts: {
+  /**
+   * Una página de la búsqueda de conversaciones. Pagina con el parámetro
+   * `startAfterId` de la API. El `total` se pasa SOLO si la respuesta lo
+   * trae como número; si no viene, total=null (no disponible), jamás una
+   * estimación.
+   */
+  async searchConversationsPage(opts: {
     limit: number;
-  }): Promise<Record<string, unknown>[]> {
-    const data = await this.get(
-      `/conversations/search?locationId=${encodeURIComponent(this.opts.locationId)}&limit=${opts.limit}&sortBy=last_message_date&sortOrder=desc`,
-    );
-    return (data.conversations ?? []) as Record<string, unknown>[];
+    startAfterId?: string;
+  }): Promise<{ rows: Record<string, unknown>[]; total: number | null }> {
+    const qs = new URLSearchParams({
+      locationId: this.opts.locationId,
+      limit: String(opts.limit),
+      sortBy: "last_message_date",
+      sortOrder: "desc",
+    });
+    if (opts.startAfterId) qs.set("startAfterId", opts.startAfterId);
+    const data = await this.get(`/conversations/search?${qs.toString()}`);
+    return {
+      rows: (data.conversations ?? []) as Record<string, unknown>[],
+      total: typeof data.total === "number" ? data.total : null,
+    };
   }
 
   async listCalendars(): Promise<Record<string, unknown>[]> {
@@ -191,11 +238,11 @@ function channelLabel(lastMessageType: unknown): string {
 
 export interface HybridProviderOpts {
   tenantLocations: Map<string, string>;
-  /** Token de ubicación por tenant (solo tenant cero en esta fase). */
+  /** Token de ubicación por tenant (su propio secreto; ver config.ts). */
   ghlAccessTokenFor: (tenantId: string) => string | undefined;
   ghlBaseUrl: string;
   house: HouseStore;
-  fallback: DataProvider;
+  fallback: SampleDataProvider;
 }
 
 const CRM_TOOLS = new Set([
@@ -227,6 +274,20 @@ export class HybridDataProvider implements DataProvider, SourceAware {
     return this.client(tenantId) ? "live" : "sample";
   }
 
+  /**
+   * Tenant real REGISTRADO (tiene ubicación) pero todavía sin token y sin
+   * fixture de ejemplo: está pendiente de que su secreto se pegue en el
+   * Worker. Sus tools del CRM responden SIN datos (listas vacías, fuente
+   * declarada "sample" por dataSourceFor) — nunca el fixture de otro tenant
+   * y nunca datos inventados de su negocio.
+   */
+  private pendingWithoutData(tenantId: string): boolean {
+    return (
+      !this.opts.fallback.hasFixture(tenantId) &&
+      this.opts.tenantLocations.has(tenantId)
+    );
+  }
+
   // ── Datos de la casa (HouseStore) ────────────────────────────────────────
   async getEmployeeStatus(tenantId: string) {
     return this.opts.house.getEmployeeStatus(tenantId);
@@ -244,32 +305,57 @@ export class HybridDataProvider implements DataProvider, SourceAware {
   // ── CRM en vivo (HighLevel) con respaldo declarado a ejemplo ────────────
   async listRecentLeads(
     tenantId: string,
-    opts: { limit: number; days: number },
-  ): Promise<Lead[]> {
+    opts: { limit: number; days: number; cursor?: string },
+  ): Promise<ListPage<Lead>> {
     const client = this.client(tenantId);
-    if (!client) return this.opts.fallback.listRecentLeads(tenantId, opts);
-    const rows = await client.searchContacts({
+    if (!client) {
+      if (this.pendingWithoutData(tenantId))
+        return { items: [], total: null, nextCursor: null };
+      return this.opts.fallback.listRecentLeads(tenantId, opts);
+    }
+    const searchAfter = opts.cursor
+      ? decodeLeadsCursor(opts.cursor)
+      : undefined;
+    const { rows, total, viaSearch } = await client.searchContactsPage({
       limit: opts.limit,
       sinceMs: Date.now() - opts.days * 86400_000,
+      searchAfter,
     });
-    return rows.slice(0, opts.limit).map((c) => ({
+    const items = rows.slice(0, opts.limit).map((c) => ({
       name: contactDisplayName(c),
       receivedAt: new Date(toMs(c.dateAdded)).toISOString(),
       channel: typeof c.source === "string" && c.source ? c.source : "CRM",
       status: typeof c.type === "string" && c.type ? c.type : "lead",
     }));
+    // Cursor siguiente: solo por la ruta que pagina de verdad (search) y
+    // solo si la página vino llena y el último registro trae id y fecha —
+    // el searchAfter se construye con los valores del sort (dateAdded, id).
+    let nextCursor: string | null = null;
+    const last = rows[rows.length - 1];
+    if (
+      viaSearch &&
+      rows.length >= opts.limit &&
+      last &&
+      typeof last.id === "string" &&
+      last.id !== ""
+    ) {
+      nextCursor = encodeLeadsCursor([toMs(last.dateAdded), last.id]);
+    }
+    return { items, total, nextCursor };
   }
 
   async listRecentConversations(
     tenantId: string,
-    opts: { limit: number; onlyWaiting: boolean },
-  ): Promise<ConversationSummary[]> {
+    opts: { limit: number; onlyWaiting: boolean; cursor?: string },
+  ): Promise<ListPage<ConversationSummary>> {
     const client = this.client(tenantId);
-    if (!client)
+    if (!client) {
+      if (this.pendingWithoutData(tenantId))
+        return { items: [], total: null, nextCursor: null };
       return this.opts.fallback.listRecentConversations(tenantId, opts);
-    const rows = await client.searchConversations({ limit: opts.limit * 2 });
+    }
     const now = Date.now();
-    let out: ConversationSummary[] = rows.map((r) => {
+    const mapRow = (r: Record<string, unknown>): ConversationSummary => {
       const lastMs = toMs(r.lastMessageDate);
       const direction = r.lastMessageDirection;
       // Quién respondió el último mensaje, con los campos que la API sí da:
@@ -298,17 +384,80 @@ export class HybridDataProvider implements DataProvider, SourceAware {
         waitingMinutes,
         topic: body ? body.slice(0, 90) : "—",
       };
-    });
-    if (opts.onlyWaiting) out = out.filter((c) => c.answeredBy === "waiting");
-    return out.slice(0, opts.limit);
+    };
+
+    let startAfterId = opts.cursor
+      ? decodeConvsCursor(opts.cursor)
+      : undefined;
+
+    if (!opts.onlyWaiting) {
+      const { rows, total } = await client.searchConversationsPage({
+        limit: opts.limit,
+        startAfterId,
+      });
+      const items = rows.slice(0, opts.limit).map(mapRow);
+      const last = rows[rows.length - 1];
+      const nextCursor =
+        rows.length >= opts.limit && last && typeof last.id === "string" && last.id !== ""
+          ? encodeConvsCursor(last.id)
+          : null;
+      return { items, total, nextCursor };
+    }
+
+    // onlyWaiting: el filtro es de ESTE lado (la API no filtra por "en
+    // espera"), así que se recorren páginas del flujo completo hasta
+    // llenar el limit o agotar el flujo (tope de seguridad: 5 páginas).
+    // El total de la API contaría también las respondidas → total=null,
+    // declarado no disponible en vez de un número falso.
+    const MAX_PAGES = 5;
+    const fetchSize = opts.limit * 2;
+    const items: ConversationSummary[] = [];
+    let nextCursor: string | null = null;
+    for (let page = 0; page < MAX_PAGES; page++) {
+      const { rows } = await client.searchConversationsPage({
+        limit: fetchSize,
+        startAfterId,
+      });
+      if (rows.length === 0) {
+        nextCursor = null;
+        break;
+      }
+      let lastExaminedId: string | undefined;
+      for (const r of rows) {
+        if (typeof r.id === "string" && r.id !== "") lastExaminedId = r.id;
+        const mapped = mapRow(r);
+        if (mapped.answeredBy === "waiting") items.push(mapped);
+        if (items.length >= opts.limit) break;
+      }
+      const exhausted = rows.length < fetchSize;
+      if (items.length >= opts.limit) {
+        nextCursor = lastExaminedId ? encodeConvsCursor(lastExaminedId) : null;
+        break;
+      }
+      if (exhausted) {
+        nextCursor = null;
+        break;
+      }
+      // Página llena y aún falta: seguir desde la última examinada. Si es
+      // la última vuelta del tope, el cursor queda en la última examinada
+      // para que el cliente pueda continuar en otra llamada.
+      nextCursor = lastExaminedId ? encodeConvsCursor(lastExaminedId) : null;
+      startAfterId = lastExaminedId;
+      if (!startAfterId) break;
+    }
+    return { items: items.slice(0, opts.limit), total: null, nextCursor };
   }
 
   async listAppointments(
     tenantId: string,
-    opts: { range: AppointmentRange },
-  ): Promise<Appointment[]> {
+    opts: { range: AppointmentRange; limit: number; cursor?: string },
+  ): Promise<ListPage<Appointment>> {
     const client = this.client(tenantId);
-    if (!client) return this.opts.fallback.listAppointments(tenantId, opts);
+    if (!client) {
+      if (this.pendingWithoutData(tenantId))
+        return { items: [], total: null, nextCursor: null };
+      return this.opts.fallback.listAppointments(tenantId, opts);
+    }
     const now = new Date();
     const startOfToday = new Date(now);
     startOfToday.setHours(0, 0, 0, 0);
@@ -360,6 +509,20 @@ export class HybridDataProvider implements DataProvider, SourceAware {
         });
       }
     }
-    return out.sort((a, b) => a.startsAt.localeCompare(b.startsAt));
+    // La API de calendarios no pagina ni da total: se trae el rango
+    // completo (como siempre) y se pagina AQUÍ por desplazamiento. El
+    // `total` es por tanto el conteo REAL del rango, no una estimación.
+    const all = out.sort((a, b) => a.startsAt.localeCompare(b.startsAt));
+    const off = opts.cursor ? decodeOffsetCursor(opts.cursor, "appts") : 0;
+    const items = all.slice(off, off + opts.limit);
+    const nextOff = off + items.length;
+    return {
+      items,
+      total: all.length,
+      nextCursor:
+        items.length > 0 && nextOff < all.length
+          ? encodeOffsetCursor("appts", nextOff)
+          : null,
+    };
   }
 }

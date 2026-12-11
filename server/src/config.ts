@@ -59,12 +59,29 @@ export interface AppConfig {
   devTokens: Map<string, string>;
   /** Ruta del log de auditoría JSONL (además de stdout). Vacío = solo stdout. */
   auditLogFile?: string;
+  /**
+   * Token de administración del registro de clientes OAuth (secreto del
+   * Worker OAUTH_REGISTRATION_ADMIN_TOKEN). El registro dinámico público
+   * (DCR) está CERRADO (decisión de Juan, 2026-12-08, tras la auditoría
+   * OAuth/DCR): sin este token el endpoint /oauth/register responde 404,
+   * y con él solo acepta peticiones que lo presenten como Bearer. Los
+   * clientes los crea la casa y se entregan al cliente (modelo Brazil
+   * Signs); nadie se autorregistra.
+   */
+  registrationAdminToken?: string;
   /** Ubicaciones de HighLevel por tenant: tenantId -> ghl_location_id. */
   tenantLocations: Map<string, string>;
   /**
-   * Access token de la API de HighLevel para el tenant cero (lo custodia en
-   * producción el backend de la Connector Platform). Sin él, el proveedor
-   * real no se activa y el tenant cero cae a datos de ejemplo (declarado).
+   * Access tokens de la API de HighLevel POR TENANT (cada ubicación tiene
+   * su propia Private Integration y su propio secreto en el Worker):
+   * tenantId -> token. Un tenant registrado sin token queda "pendiente":
+   * sus tools del CRM responden sin datos y con la fuente declarada.
+   */
+  ghlAccessTokens: Map<string, string>;
+  /**
+   * Access token del tenant cero (lo custodia en producción el backend de
+   * la Connector Platform). Alias de ghlAccessTokens.get("cfsif"), que se
+   * conserva para /health y los registros de arranque.
    */
   ghlTenantZeroAccessToken?: string;
   ghlApiBaseUrl: string;
@@ -130,6 +147,28 @@ function parseTenantLocations(raw: string | undefined): Map<string, string> {
 }
 
 /**
+ * Secreto del Worker que guarda el token de HighLevel de CADA tenant.
+ * Cada cliente tiene su propia Private Integration en su ubicación y su
+ * token se pega de panel a panel en SU secreto — nunca se comparten tokens
+ * entre tenants ni se leen de parámetros.
+ */
+const GHL_TOKEN_ENV_BY_TENANT: Record<string, string> = {
+  cfsif: "GHL_TENANT_ZERO_ACCESS_TOKEN",
+  "brazil-signs": "GHL_BS_ACCESS_TOKEN",
+};
+
+function parseGhlAccessTokens(
+  env: Record<string, string | undefined>,
+): Map<string, string> {
+  const map = new Map<string, string>();
+  for (const [tenantId, envName] of Object.entries(GHL_TOKEN_ENV_BY_TENANT)) {
+    const token = env[envName];
+    if (token) map.set(tenantId, token);
+  }
+  return map;
+}
+
+/**
  * Construye la configuración desde un mapa de variables. Por defecto lee
  * `process.env` (Node); el Worker de Cloudflare pasa su objeto `env` (vars
  * + secretos), que tiene la misma forma. La lógica de parseo es idéntica.
@@ -143,6 +182,7 @@ export function loadConfig(
     env.PUBLIC_BASE_URL ?? `http://localhost:${safePort}`
   ).replace(/\/+$/, "");
   const ttl = Number(env.OAUTH_ACCESS_TOKEN_TTL_SECONDS ?? 3600);
+  const ghlAccessTokens = parseGhlAccessTokens(env);
   return {
     port: safePort,
     publicBaseUrl,
@@ -161,8 +201,10 @@ export function loadConfig(
     devUsers: parseDevUsers(env.OAUTH_DEV_USERS),
     devTokens: parseDevTokens(env.MCP_DEV_TOKENS),
     auditLogFile: env.MCP_AUDIT_LOG_FILE || undefined,
+    registrationAdminToken: env.OAUTH_REGISTRATION_ADMIN_TOKEN || undefined,
     tenantLocations: parseTenantLocations(env.MCP_TENANT_LOCATIONS),
-    ghlTenantZeroAccessToken: env.GHL_TENANT_ZERO_ACCESS_TOKEN || undefined,
+    ghlAccessTokens,
+    ghlTenantZeroAccessToken: ghlAccessTokens.get("cfsif"),
     ghlApiBaseUrl: (
       env.GHL_API_BASE_URL ?? "https://services.leadconnectorhq.com"
     ).replace(/\/+$/, ""),
@@ -171,6 +213,26 @@ export function loadConfig(
 
 /** Scopes que el servidor de autorización conoce. */
 export const KNOWN_SCOPES = ["operation:read", "factory:read", "actions:write"];
+
+/**
+ * Estado de datos de cada tenant REGISTRADO (presente en tenantLocations):
+ * "live" si su token de HighLevel está cargado; "registered-pending-token"
+ * si está registrado pero su secreto aún no existe en el Worker. Es lo que
+ * /health declara: ningún tenant se disfraza de vivo sin token.
+ */
+export type TenantDataState = "live" | "registered-pending-token";
+
+export function tenantDataStates(
+  config: AppConfig,
+): Record<string, TenantDataState> {
+  const out: Record<string, TenantDataState> = {};
+  for (const tenantId of config.tenantLocations.keys()) {
+    out[tenantId] = config.ghlAccessTokens.has(tenantId)
+      ? "live"
+      : "registered-pending-token";
+  }
+  return out;
+}
 
 /**
  * Scopes máximos por rol en el consentimiento. En la Fase 1 no se emite

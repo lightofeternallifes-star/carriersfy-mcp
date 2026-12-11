@@ -15,5 +15,8 @@ dist/
 # Documentos internos de trabajo (no se publican)
 MCP-Carriersfy-Preparacion.md
 
+# Mensajes de entrega con credenciales de clientes (NUNCA se versionan)
+MENSAJE-*.txt
+
 # Sistema
 .DS_Store

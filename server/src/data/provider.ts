@@ -96,21 +96,45 @@ export interface SourceAware {
   dataSourceFor(tenantId: string, tool: string): DataSourceLabel;
 }
 
+/**
+ * Una página de resultados de una tool de lista (Fase 1.1 — DISENO.md §10).
+ *
+ * - `items`: los registros de ESTA página (la tool los expone en `data`,
+ *   igual que siempre: la forma histórica no cambia).
+ * - `total`: total REAL de registros que cumplen el criterio, SOLO cuando
+ *   la fuente lo da o lo conoce con certeza:
+ *   - contactos de HighLevel: el `total` que devuelve /contacts/search.
+ *   - conversaciones: el `total` de /conversations/search SI la respuesta
+ *     lo trae (sin filtro onlyWaiting; con el filtro es null, porque la
+ *     API contaría también las ya respondidas y sería un número falso).
+ *   - citas: conteo del conjunto completo del rango (la API de
+ *     calendarios no pagina: se trae todo y el conteo es real).
+ *   - `null` = la fuente no lo dio en esta ruta. NUNCA se estima ni se
+ *     inventa: null significa "no disponible", no cero.
+ * - `nextCursor`: cursor opaco para la página siguiente, o null cuando no
+ *   hay (o no puede haber) más páginas por esta ruta.
+ */
+export interface ListPage<T> {
+  items: T[];
+  total: number | null;
+  nextCursor: string | null;
+}
+
 export interface DataProvider {
   getEmployeeStatus(tenantId: string): Promise<EmployeeStatus>;
   getMinutesUsage(tenantId: string): Promise<MinutesUsage>;
   listRecentLeads(
     tenantId: string,
-    opts: { limit: number; days: number },
-  ): Promise<Lead[]>;
+    opts: { limit: number; days: number; cursor?: string },
+  ): Promise<ListPage<Lead>>;
   listRecentConversations(
     tenantId: string,
-    opts: { limit: number; onlyWaiting: boolean },
-  ): Promise<ConversationSummary[]>;
+    opts: { limit: number; onlyWaiting: boolean; cursor?: string },
+  ): Promise<ListPage<ConversationSummary>>;
   listAppointments(
     tenantId: string,
-    opts: { range: AppointmentRange },
-  ): Promise<Appointment[]>;
+    opts: { range: AppointmentRange; limit: number; cursor?: string },
+  ): Promise<ListPage<Appointment>>;
   getDeploymentStatus(tenantId: string): Promise<DeploymentStatus>;
   getActivationChecklist(tenantId: string): Promise<ChecklistItem[]>;
 }

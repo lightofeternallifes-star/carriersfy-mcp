@@ -1,6 +1,6 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
-import { loadConfig, type AppConfig } from "./config.js";
+import { loadConfig, tenantDataStates, type AppConfig } from "./config.js";
 import { resolveTenant } from "./auth.js";
 import { loadSigningKeysWeb, type SigningKeys } from "./oauth/jwt.js";
 import { InMemoryOAuthStore, type OAuthStore } from "./oauth/store.js";
@@ -33,7 +33,8 @@ import { ICON_PNG } from "./icon.js";
  * Es el MISMO servidor de la Fase 1 (Node/Express en src/index.ts) sobre el
  * runtime de Workers: mismas 7 tools de solo lectura, mismo módulo OAuth
  * 2.1 (handlers neutros de src/oauth/server.ts), mismo adaptador de datos
- * del tenant cero. Lo único específico de la plataforma:
+ * multi-tenant (token de HighLevel por tenant, desde su propio secreto).
+ * Lo único específico de la plataforma:
  *
  * - Transporte MCP: WebStandardStreamableHTTPServerTransport (Fetch API),
  *   sin estado, un McpServer por petición — igual que en Node.
@@ -75,8 +76,6 @@ interface Runtime {
   oauthRoutes: OAuthRoute[];
 }
 
-const TENANT_ZERO = "cfsif";
-
 // El runtime se construye una vez por isolate y se reutiliza entre
 // peticiones (las claves WebCrypto y los almacenes viven en memoria).
 let runtimePromise: Promise<Runtime> | null = null;
@@ -94,8 +93,10 @@ function getRuntime(env: WorkerEnv): Promise<Runtime> {
           : new InMemoryOAuthStore();
       const provider = new HybridDataProvider({
         tenantLocations: config.tenantLocations,
-        ghlAccessTokenFor: (tenantId) =>
-          tenantId === TENANT_ZERO ? config.ghlTenantZeroAccessToken : undefined,
+        // Token de HighLevel POR TENANT: cada uno lee su propio secreto
+        // del Worker (cfsif → GHL_TENANT_ZERO_ACCESS_TOKEN, brazil-signs
+        // → GHL_BS_ACCESS_TOKEN; ver GHL_TOKEN_ENV_BY_TENANT en config.ts).
+        ghlAccessTokenFor: (tenantId) => config.ghlAccessTokens.get(tenantId),
         ghlBaseUrl: config.ghlApiBaseUrl,
         house: new InMemoryHouseStore(),
         fallback: new SampleDataProvider(),
@@ -181,10 +182,13 @@ export default {
         runtime: "cloudflare-workers",
         issuer: config.publicBaseUrl,
         resource: config.resourceUrl,
-        oauth: "oauth2.1 (DCR + PKCE S256 + refresh rotativo)",
+        oauth: "oauth2.1 (registro cerrado + PKCE S256 + refresh rotativo)",
         signingKey: keys.ephemeral ? "ephemeral-dev" : "configured",
         oauthStore: rt.storeKind,
         tenantZeroLive: Boolean(config.ghlTenantZeroAccessToken),
+        // Estado de datos por tenant registrado: "live" con su token
+        // cargado; "registered-pending-token" si su secreto aún no existe.
+        tenants: tenantDataStates(config),
         tools: "read-only",
       });
     }
@@ -229,7 +233,15 @@ export default {
       }
     }
 
-    if (path === "/mcp") {
+    // El transporte MCP se atiende en /mcp Y en la raíz: hay conectores
+    // de Claude ya creados con la URL raíz (https://mcp.carriersfy.ai) y
+    // Claude usa esa URL tal cual como endpoint — si la raíz devolviera
+    // 404 al POST initialize, el conector queda en «Server not
+    // responding» aunque el OAuth haya cerrado bien (incidente del
+    // piloto Brazil Signs, 2026-12-09). El token no depende del path
+    // (la validación revisa el JWT, no la ruta), así que servir ambas
+    // rutas no toca el OAuth.
+    if (path === "/mcp" || path === "/") {
       // En modo sin estado no hay streams iniciados por el servidor:
       // GET/DELETE no aplican (el cliente solo necesita POST).
       if (method !== "POST") {

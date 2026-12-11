@@ -25,6 +25,39 @@ OAuth completa, 4 secretos presentes. Copia maestra de los secretos
 generados (par JWK + identidad + usuario operador) en
 `~/.mcp-carriersfy-secrets.json` (permisos 600, fuera de todo repo).
 
+**✅ ACTUALIZACIÓN (2026-12-02 ~00:45 EST) — MULTI-TENANT REAL Y PRIMER
+CLIENTE PILOTO: BRAZIL SIGNS.** Worker versión
+`ce8dcce3-9b38-49fc-b0d5-5e7542ccddb0` (commit local `874eb5a`). El token
+de HighLevel pasó a ser POR TENANT: `config.ghlAccessTokens` lee el
+secreto propio de cada tenant (`cfsif` → `GHL_TENANT_ZERO_ACCESS_TOKEN`;
+`brazil-signs` → `GHL_BS_ACCESS_TOKEN`) y desapareció el caso especial
+del tenant cero en `worker.ts`/`index.ts`. `/health` declara el estado
+por tenant (`tenants`): `cfsif: "live"`,
+`brazil-signs: "registered-pending-token"`. El tenant `brazil-signs`
+(locationId `AKvq7W5VLWwZ6AKIcQcM`) quedó registrado en
+`MCP_TENANT_LOCATIONS` y con cuenta de acceso propia para Carlos
+Bentancourt (usuario `carlos-brazil-signs`, rol owner, identidad con UNA
+sola ubicación: la suya; credencial SOLO en
+`~/.mcp-carriersfy-secrets.json`, clave `BS_PILOT_ACCOUNT`, y en los
+secretos `OAUTH_IDENTITIES`/`OAUTH_DEV_USERS` del Worker, actualizados
+en este despliegue). **Falta UN solo paso para que Brazil Signs lea sus
+datos en vivo: crear su Private Integration en la ubicación BS y pegar
+su token como secreto `GHL_BS_ACCESS_TOKEN` (de panel a panel, como el
+tenant cero).** Sin ese secreto, sus tools del CRM responden listas
+vacías con fuente declarada `sample` y las de la casa error declarado
+(tenant + fuente, cero datos) — verificado en producción con el flujo
+completo de su cuenta (consentimiento con un solo radio = su ubicación,
+claims `brazil-signs`/`AKvq7W5VLWwZ6AKIcQcM`, tools/list 7/7). Las tools
+de la casa (estado, minutos, etapa, checklist) seguirán respondiendo ese
+error declarado hasta que el almacén de la casa siembre los datos de BS:
+el CRM en vivo no depende de eso. Compuertas de este despliegue:
+`tsc --noEmit` limpio; aislamiento **24/24 en Node y 24/24 en Worker**
+(las 18 previas intactas + nueva sección **T9**: tercer tenant sin
+token — claims, respuestas vacías/declaradas, barrido cruzado a tres
+bandas con 50/41 marcadores, y consentimiento cruzado rechazado con 403
+en ambos sentidos); adaptador GHL contra stub ✅; flujo público del
+tenant cero 1/1 sin regresión tras el despliegue.
+
 **✅ RESUELTO (2026-12-01 21:31 EST) — almacén compartido:** el flujo
 OAuth en producción era intermitente porque los almacenes en memoria
 vivían por isolate. Ahora el almacén OAuth vive en un **Durable Object

@@ -27,6 +27,10 @@ routes = [{ pattern = "mcp.carriersfy.ai", custom_domain = true }]
 #   OAUTH_IDENTITIES             identidades y ubicaciones ligadas (JSON)
 #   OAUTH_DEV_USERS              usuarios del login local del consentimiento (JSON)
 #   GHL_TENANT_ZERO_ACCESS_TOKEN token de ubicación del tenant cero (HighLevel)
+#   GHL_BS_ACCESS_TOKEN          token de ubicación de Brazil Signs (piloto;
+#                                se pega de panel a panel cuando exista su
+#                                Private Integration — sin él, el tenant queda
+#                                registrado y sus tools responden sin datos)
 #   SUPABASE_URL                 (futuro: almacén de la casa)
 #   SUPABASE_SERVICE_ROLE_KEY    (futuro: almacén de la casa)
 # MCP_DEV_TOKENS: NO definir en producción (vía heredada del andamiaje).
@@ -34,7 +38,7 @@ routes = [{ pattern = "mcp.carriersfy.ai", custom_domain = true }]
 PUBLIC_BASE_URL = "https://mcp.carriersfy.ai"
 OAUTH_ACCESS_TOKEN_TTL_SECONDS = "3600"
 # Ubicaciones de HighLevel por tenant: tenantId -> ghl_location_id (no es secreto).
-MCP_TENANT_LOCATIONS = "{\"cfsif\":\"UXymvK0RPNvxAukFreXr\"}"
+MCP_TENANT_LOCATIONS = "{\"cfsif\":\"UXymvK0RPNvxAukFreXr\",\"brazil-signs\":\"AKvq7W5VLWwZ6AKIcQcM\"}"
 
 # Almacén OAuth COMPARTIDO de producción: un Durable Object global
 # (src/oauth/do-store.ts). Se usa DO y no KV porque el token de la casa no

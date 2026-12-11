@@ -2,7 +2,7 @@ import { appendFileSync } from "node:fs";
 import express, { type Request, type Response } from "express";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
-import { loadConfig } from "./config.js";
+import { loadConfig, tenantDataStates } from "./config.js";
 import { resolveTenant } from "./auth.js";
 import { loadSigningKeys } from "./oauth/jwt.js";
 import { InMemoryOAuthStore } from "./oauth/store.js";
@@ -20,20 +20,21 @@ import { registerReadOnlyTools } from "./tools/register.js";
  * Fase 1 completa (local): las 7 tools de solo lectura se sirven con el
  * tenant derivado del claim firmado `cfsif:tenant` del access token. Los
  * datos del CRM se leen en vivo de HighLevel para los tenants con token de
- * ubicación (hoy solo el tenant cero, la propia CFSIF); los datos de la
- * casa salen de su almacén (destino: Supabase). Sin token de ubicación, el
- * tenant cae a datos de ejemplo y la envoltura lo declara ("sample").
+ * ubicación (cada uno, su propio secreto); los datos de la
+ * casa salen de su almacén (destino: Supabase). Un tenant demo sin token
+ * cae a datos de ejemplo y la envoltura lo declara ("sample"); un tenant
+ * real registrado aún sin token responde sin datos, con la misma etiqueta.
  */
 
 const config = loadConfig();
 const keys = loadSigningKeys(config);
 const store = new InMemoryOAuthStore();
 
-const TENANT_ZERO = "cfsif";
 const provider = new HybridDataProvider({
   tenantLocations: config.tenantLocations,
-  ghlAccessTokenFor: (tenantId) =>
-    tenantId === TENANT_ZERO ? config.ghlTenantZeroAccessToken : undefined,
+  // Token de HighLevel POR TENANT: cada uno lee su propio secreto
+  // (cfsif → GHL_TENANT_ZERO_ACCESS_TOKEN, brazil-signs → GHL_BS_ACCESS_TOKEN).
+  ghlAccessTokenFor: (tenantId) => config.ghlAccessTokens.get(tenantId),
   ghlBaseUrl: config.ghlApiBaseUrl,
   house: new InMemoryHouseStore(),
   fallback: new SampleDataProvider(),
@@ -50,9 +51,10 @@ app.get("/health", (_req: Request, res: Response) => {
     mode: "phase-1",
     issuer: config.publicBaseUrl,
     resource: config.resourceUrl,
-    oauth: "oauth2.1 (DCR + PKCE S256 + refresh rotativo)",
+    oauth: "oauth2.1 (registro cerrado + PKCE S256 + refresh rotativo)",
     signingKey: keys.ephemeral ? "ephemeral-dev" : "configured",
     tenantZeroLive: Boolean(config.ghlTenantZeroAccessToken),
+    tenants: tenantDataStates(config),
     tools: "read-only",
   });
 });
@@ -145,11 +147,13 @@ app.listen(config.port, () => {
   console.log(
     `identidades OAuth cargadas: ${config.identities.size} · usuarios locales: ${config.devUsers.size}`,
   );
-  console.log(
-    config.ghlTenantZeroAccessToken
-      ? "tenant cero (cfsif): datos del CRM EN VIVO vía API de HighLevel."
-      : "tenant cero (cfsif): SIN token de HighLevel — datos del CRM de ejemplo (declarado en cada respuesta).",
-  );
+  for (const [tenantId, state] of Object.entries(tenantDataStates(config))) {
+    console.log(
+      state === "live"
+        ? `tenant ${tenantId}: datos del CRM EN VIVO vía API de HighLevel.`
+        : `tenant ${tenantId}: registrado SIN token de HighLevel — tools del CRM sin datos (declarado en cada respuesta).`,
+    );
+  }
   if (config.devTokens.size > 0) {
     console.warn(
       "AVISO: MCP_DEV_TOKENS definido — la vía de tokens de desarrollo del andamiaje sigue activa (solo local).",

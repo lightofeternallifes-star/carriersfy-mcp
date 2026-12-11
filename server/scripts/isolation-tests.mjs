@@ -40,10 +40,29 @@ const IDENTITIES = {
       { locationId: "DEMO-LOCATION-000", tenantId: "cliente-demo", businessName: "Negocio Demo LLC" },
     ],
   },
+  // Tercer tenant: cliente REAL registrado pero SIN token de HighLevel
+  // (piloto pendiente de pegar su secreto) — la sección T9 verifica que
+  // responde sin datos y que el aislamiento cruzado se mantiene.
+  "user-bs-owner": {
+    displayName: "Dueño Brazil Signs (prueba)",
+    role: "owner",
+    locations: [
+      { locationId: "AKvq7W5VLWwZ6AKIcQcM", tenantId: "brazil-signs", businessName: "Brazil Signs" },
+    ],
+  },
 };
+// Token de administración del registro de clientes (DCR cerrado, decisión
+// de Juan 2026-12-08): las pruebas configuran el servidor CON este secreto
+// y lo presentan como Bearer al registrar sus clientes — igual que la casa
+// en producción. Sin presentarlo, /oauth/register responde 401 (y sin el
+// secreto configurado respondería 404: el endpoint no existe al público).
+const ADMIN_TOKEN = "admin-token-de-prueba-aislamiento";
+const ADMIN_HEADERS = { Authorization: `Bearer ${ADMIN_TOKEN}` };
+
 const USERS = {
   "op-a": { password: "pw-a-de-prueba", identityId: "user-cfsif-owner" },
   "op-b": { password: "pw-b-de-prueba", identityId: "user-demo-owner" },
+  "op-c": { password: "pw-c-de-prueba", identityId: "user-bs-owner" },
 };
 
 function serverEnv(port, ttlSeconds) {
@@ -54,10 +73,12 @@ function serverEnv(port, ttlSeconds) {
     OAUTH_ACCESS_TOKEN_TTL_SECONDS: String(ttlSeconds),
     OAUTH_IDENTITIES: JSON.stringify(IDENTITIES),
     OAUTH_DEV_USERS: JSON.stringify(USERS),
-    MCP_TENANT_LOCATIONS: JSON.stringify({ cfsif: "UXymvK0RPNvxAukFreXr", "cliente-demo": "DEMO-LOCATION-000" }),
+    OAUTH_REGISTRATION_ADMIN_TOKEN: ADMIN_TOKEN,
+    MCP_TENANT_LOCATIONS: JSON.stringify({ cfsif: "UXymvK0RPNvxAukFreXr", "cliente-demo": "DEMO-LOCATION-000", "brazil-signs": "AKvq7W5VLWwZ6AKIcQcM" }),
     MCP_AUDIT_LOG_FILE: AUDIT_FILE,
     MCP_DEV_TOKENS: "", // la vía heredada queda APAGADA en estas pruebas
     GHL_TENANT_ZERO_ACCESS_TOKEN: "",
+    GHL_BS_ACCESS_TOKEN: "", // el piloto entra SIN token a propósito (T9)
   };
 }
 
@@ -88,7 +109,8 @@ function startServer(port, ttlSeconds) {
       `OAUTH_ACCESS_TOKEN_TTL_SECONDS:${ttlSeconds}`,
       `OAUTH_IDENTITIES:${JSON.stringify(IDENTITIES)}`,
       `OAUTH_DEV_USERS:${JSON.stringify(USERS)}`,
-      `MCP_TENANT_LOCATIONS:${JSON.stringify({ cfsif: "UXymvK0RPNvxAukFreXr", "cliente-demo": "DEMO-LOCATION-000" })}`,
+      `OAUTH_REGISTRATION_ADMIN_TOKEN:${ADMIN_TOKEN}`,
+      `MCP_TENANT_LOCATIONS:${JSON.stringify({ cfsif: "UXymvK0RPNvxAukFreXr", "cliente-demo": "DEMO-LOCATION-000", "brazil-signs": "AKvq7W5VLWwZ6AKIcQcM" })}`,
     ];
     const child = spawn(
       "npx",
@@ -138,7 +160,7 @@ async function oauthFlow(base, { username, password, locationId, scope }) {
   // 1) Registro dinámico
   const reg = await fetch(`${base}/oauth/register`, {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
+    headers: { "Content-Type": "application/json", ...ADMIN_HEADERS },
     body: JSON.stringify({
       client_name: "isolation-test-client",
       redirect_uris: [redirectUri],
@@ -200,6 +222,59 @@ async function oauthFlow(base, { username, password, locationId, scope }) {
   if (!tokenRes.ok) throw new Error(`token falló: ${tokenRes.status} ${await tokenRes.text()}`);
   const tokens = await tokenRes.json();
   return { ...tokens, clientId: client_id };
+}
+
+/**
+ * Como oauthFlow pero devuelve la respuesta CRUDA del consentimiento:
+ * sirve para probar que elegir una ubicación AJENA se rechaza (403) y no
+ * emite código.
+ */
+async function oauthConsentAttempt(base, { username, password, locationId }) {
+  const redirectUri = "http://localhost:9999/callback";
+  const reg = await fetch(`${base}/oauth/register`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", ...ADMIN_HEADERS },
+    body: JSON.stringify({
+      client_name: "isolation-test-client",
+      redirect_uris: [redirectUri],
+      token_endpoint_auth_method: "none",
+      scope: "operation:read factory:read",
+    }),
+  });
+  if (reg.status !== 201) throw new Error(`DCR falló: ${reg.status}`);
+  const { client_id } = await reg.json();
+  const verifier = b64url(randomBytes(32));
+  const challenge = b64url(createHash("sha256").update(verifier).digest());
+  const authUrl = new URL(`${base}/oauth/authorize`);
+  authUrl.searchParams.set("client_id", client_id);
+  authUrl.searchParams.set("redirect_uri", redirectUri);
+  authUrl.searchParams.set("response_type", "code");
+  authUrl.searchParams.set("code_challenge", challenge);
+  authUrl.searchParams.set("code_challenge_method", "S256");
+  authUrl.searchParams.set("state", "test-state");
+  authUrl.searchParams.set("scope", "operation:read factory:read");
+  const loginPage = await (await fetch(authUrl)).text();
+  const pendingId = loginPage.match(/name="pending_id" value="([^"]+)"/)?.[1];
+  if (!pendingId) throw new Error("authorize no devolvió pending_id");
+  const loginRes = await fetch(`${base}/oauth/login`, {
+    method: "POST",
+    headers: { "Content-Type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams({ pending_id: pendingId, username, password }),
+  });
+  const consentPage = await loginRes.text();
+  const consentId = consentPage.match(/name="consent_id" value="([^"]+)"/)?.[1];
+  if (!consentId) throw new Error(`login no devolvió consent_id (HTTP ${loginRes.status})`);
+  const consentRes = await fetch(`${base}/oauth/consent`, {
+    method: "POST",
+    redirect: "manual",
+    headers: { "Content-Type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams({ consent_id: consentId, location_id: locationId, approve: "1" }),
+  });
+  return {
+    status: consentRes.status,
+    location: consentRes.headers.get("location") ?? "",
+    text: await consentRes.text(),
+  };
 }
 
 // ── Cliente MCP mínimo ──────────────────────────────────────────────────────
@@ -275,6 +350,23 @@ async function callAllTools(base, token, tenant) {
   return { texts, datas };
 }
 
+/**
+ * Barrido tolerante para el tenant piloto sin datos (T9): algunas tools
+ * responden error declarado y eso ES lo esperado; no se lanza. Solo las
+ * llamadas con resultado ok alimentan el contador de auditoría de T8.
+ */
+async function callAllToolsTolerant(base, token, tenant) {
+  const out = [];
+  for (const tool of ALL_TOOLS) {
+    const r = await mcp(base, token, "tools/call", { name: tool, arguments: TOOL_ARGS[tool] });
+    if (r.status !== 200) throw new Error(`tools/call ${tool} → HTTP ${r.status}`);
+    const data = parseToolData(r.text);
+    if (data && !data.error) noteCall(tenant, tool);
+    out.push({ tool, text: r.text, data });
+  }
+  return out;
+}
+
 async function main() {
   rmSync(AUDIT_FILE, { force: true });
   const srvMain = startServer(3210, 3600);
@@ -285,6 +377,26 @@ async function main() {
     const up1 = await waitHealth(3210, WORKER ? 180 : 60);
     const up2 = await waitHealth(3211, WORKER ? 180 : 60);
     if (!up1 || !up2) throw new Error("los servidores de prueba no levantaron");
+
+    // ── DCR cerrado: sin el token de administración NO hay alta ───────────
+    // (Postura de producción desde la auditoría del 2026-12-08: el registro
+    // público era el eslabón raíz del ataque tipo Salt Labs. La suite, que
+    // nació con el DCR abierto, presentaba las altas sin credencial y moría
+    // con «DCR falló: 404» cuando el cierre llegó al código; ahora prueba
+    // AMBAS caras: rechazo sin token y alta con token.)
+    const regAnon = await fetch(`${BASE}/oauth/register`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ client_name: "anonimo", redirect_uris: ["http://localhost:9999/callback"], token_endpoint_auth_method: "none" }),
+    });
+    const regWrong = await fetch(`${BASE}/oauth/register`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: "Bearer token-equivocado" },
+      body: JSON.stringify({ client_name: "equivocado", redirect_uris: ["http://localhost:9999/callback"], token_endpoint_auth_method: "none" }),
+    });
+    check("DCR", "el registro SIN token de administración se rechaza (401) y con token erróneo también",
+      regAnon.status === 401 && regWrong.status === 401,
+      `sin token=${regAnon.status}, token erróneo=${regWrong.status}`);
 
     // ── Flujos OAuth completos para ambos tenants ──────────────────────────
     const tokA = await oauthFlow(BASE, {
@@ -328,6 +440,57 @@ async function main() {
       leakB.length || leakA.length ? `fugas: ${[...leakB, ...leakA].join(" | ")}` : `${markersB.length} marcadores de B y ${markersA.length} de A verificados`);
     check("T5", "cada envoltura declara su propio tenant",
       A.datas.every((d) => d.tenant === "cfsif") && B.datas.every((d) => d.tenant === "cliente-demo"));
+
+    // ═══ T9: tenant piloto REAL registrado SIN token (brazil-signs) ═══════
+    // Registrado en MCP_TENANT_LOCATIONS con su ubicación real, pero su
+    // secreto GHL_BS_ACCESS_TOKEN no existe en estas pruebas: debe responder
+    // SIN datos (ni de A, ni de B, ni inventados) y con la fuente declarada,
+    // y el aislamiento cruzado debe mantenerse en las tres direcciones.
+    const tokC = await oauthFlow(BASE, {
+      username: "op-c", password: USERS["op-c"].password,
+      locationId: "AKvq7W5VLWwZ6AKIcQcM",
+      scope: "operation:read factory:read",
+    });
+    const claimsC = JSON.parse(Buffer.from(tokC.access_token.split(".")[1], "base64url").toString());
+    check("T9", "el token del piloto fija SU tenant y SU ubicación en los claims firmados",
+      claimsC["cfsif:tenant"] === "brazil-signs" && claimsC["cfsif:location"] === "AKvq7W5VLWwZ6AKIcQcM",
+      `tenant=${claimsC["cfsif:tenant"]} location=${claimsC["cfsif:location"]}`);
+
+    const C = await callAllToolsTolerant(BASE, tokC.access_token, "brazil-signs");
+    const CRM_LIST_TOOLS = ["list_recent_leads", "list_recent_conversations", "list_appointments"];
+    const crmC = C.filter((c) => CRM_LIST_TOOLS.includes(c.tool));
+    check("T9", "sin token GHL, las tools del CRM del piloto responden VACÍAS con fuente declarada (sample)",
+      crmC.length === 3 && crmC.every((c) =>
+        c.data && !c.data.error && c.data.tenant === "brazil-signs" &&
+        c.data.dataSource === "sample" && Array.isArray(c.data.data) && c.data.data.length === 0),
+      crmC.map((c) => `${c.tool}:${c.data?.dataSource}:${Array.isArray(c.data?.data) ? c.data.data.length : "?"}`).join(", "));
+    const houseC = C.filter((c) => !CRM_LIST_TOOLS.includes(c.tool));
+    check("T9", "sin datos de la casa sembrados, sus tools de la casa responden error declarado (tenant + fuente, cero datos)",
+      houseC.length === 4 && houseC.every((c) =>
+        c.data && typeof c.data.error === "string" && c.data.tenant === "brazil-signs" &&
+        typeof c.data.dataSource === "string" && !("data" in c.data)),
+      houseC.map((c) => `${c.tool}:${c.data?.dataSource}`).join(", "));
+    const textC = C.map((c) => c.text).join("\n");
+    const markersC = ["brazil-signs", "Brazil Signs", "AKvq7W5VLWwZ6AKIcQcM"];
+    const leakIntoC = [...markersA, ...markersB].filter((m) => textC.includes(JSON.stringify(m)));
+    const leakFromC = markersC.filter((m) => textA.includes(JSON.stringify(m)) || textB.includes(JSON.stringify(m)));
+    check("T9", "barrido cruzado a tres bandas: ningún dato de A/B aparece con el token del piloto, ni sus marcadores en A/B",
+      leakIntoC.length === 0 && leakFromC.length === 0,
+      leakIntoC.length || leakFromC.length ? `fugas: ${[...leakIntoC, ...leakFromC].join(" | ")}` : `${markersA.length + markersB.length} marcadores ajenos y ${markersC.length} propios verificados`);
+
+    // El consentimiento solo admite ubicaciones de la PROPIA identidad:
+    const crossC = await oauthConsentAttempt(BASE, {
+      username: "op-c", password: USERS["op-c"].password,
+      locationId: "UXymvK0RPNvxAukFreXr", // ubicación del tenant cero
+    });
+    check("T9", "el usuario del piloto NO puede elegir la ubicación del tenant cero (403, sin código)",
+      crossC.status === 403 && !crossC.location.includes("code="), `HTTP ${crossC.status}`);
+    const crossA = await oauthConsentAttempt(BASE, {
+      username: "op-a", password: USERS["op-a"].password,
+      locationId: "AKvq7W5VLWwZ6AKIcQcM", // ubicación del piloto
+    });
+    check("T9", "el usuario del tenant cero NO puede elegir la ubicación del piloto (403, sin código)",
+      crossA.status === 403 && !crossA.location.includes("code="), `HTTP ${crossA.status}`);
 
     // ═══ T6: tokens inválidos / expirados / firma ajena ═══════════════════
     const flipped = tokA.access_token.slice(0, -2) + (tokA.access_token.endsWith("AA") ? "BB" : "AA");

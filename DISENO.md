@@ -243,3 +243,16 @@ Las 5 tools restantes también se llamaron con éxito, y cada llamada dejó su l
 | B5 | **Medidor de minutos** | Dependencia de Fábrica | `get_minutes_usage` en vivo depende del medidor de minutos del paso 12 de la Fábrica; mientras tanto, la tabla `mcp_minutes_usage` se puede alimentar del registro de uso disponible. No bloquea las demás tools. |
 
 **Siguiente paso propuesto:** construir B1 (servidor de autorización) + B3 (proveedor real contra tenant cero) y correr T5–T8. Con eso la Fase 1 queda completa y probada desde Claude/ChatGPT contra la ubicación de la propia casa.
+
+---
+
+## 10. Fase 1.1 — Mejora señalada por la tesis de dashboards (2026-12-02)
+
+Referencia: video de @berninimosaas «Los dashboards están en vía de extinción» (compartido por Juan el 2026-12-02): el dashboard embebido muere; cada cliente construirá sus vistas sobre el MCP del proveedor. Criterios que pide a un MCP: disponibilidad de información, paginación y acceso.
+
+Auditoría del código en producción contra esos criterios (2026-12-02):
+- **Acceso ✅** — OAuth 2.1 propio, aislamiento por tenant verificado (24/24).
+- **Disponibilidad de información — parcial** — 7 tools de lectura; faltan superficies: facturación/pagos, reseñas, campañas y agregados/resúmenes.
+- **Paginación ❌** — las tools de lista solo aceptan `limit` (1–50, default 10) y cortan con slice; no hay cursor ni total. Un cliente con cientos de registros (Brazil Signs: 184 oportunidades abiertas) no puede recorrer su historial completo desde su IA.
+
+**Trabajo de la Fase 1.1:** paginación por cursor + campo `total` en `list_recent_leads`, `list_recent_conversations` y `list_appointments`; después, nuevas superficies de información según lo pida el piloto.

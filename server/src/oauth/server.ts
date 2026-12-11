@@ -20,7 +20,7 @@ import {
  * un solo motor, el backend de la casa — sin infraestructura paralela).
  *
  * Implementa: metadata RFC 8414, Protected Resource Metadata RFC 9728,
- * Dynamic Client Registration RFC 7591, authorization code + PKCE S256
+ * registro de clientes cerrado al público (solo administración de la casa), authorization code + PKCE S256
  * (obligatorio), refresh tokens rotativos con detección de reutilización,
  * revocación RFC 7009 y JWKS para validar los access tokens.
  *
@@ -131,7 +131,6 @@ export function createOAuthHandlers(deps: OAuthDeps): OAuthRoute[] {
       issuer,
       authorization_endpoint: `${issuer}/oauth/authorize`,
       token_endpoint: `${issuer}/oauth/token`,
-      registration_endpoint: `${issuer}/oauth/register`,
       revocation_endpoint: `${issuer}/oauth/revoke`,
       jwks_uri: `${issuer}/oauth/jwks.json`,
       response_types_supported: ["code"],
@@ -159,8 +158,48 @@ export function createOAuthHandlers(deps: OAuthDeps): OAuthRoute[] {
 
   get("/oauth/jwks.json", () => json(200, { keys: [keys.publicJwk] }));
 
-  // ── Registro dinámico de clientes (RFC 7591) ────────────────────────────
+  // ── Registro de clientes: CERRADO al público ────────────────────────────
+  // Decisión de Juan (2026-12-08) tras la auditoría OAuth/DCR: el DCR
+  // abierto era el eslabón raíz del ataque de Salt Labs (cualquiera podía
+  // registrar un cliente con el nombre que quisiera y su propio redirect).
+  // Desde este cierre, los clientes los crea SOLO la casa presentando el
+  // token de administración (secreto OAUTH_REGISTRATION_ADMIN_TOKEN, como
+  // Bearer) y la llave se entrega al cliente (modelo Brazil Signs). Sin el
+  // secreto configurado, el endpoint responde 404: no existe. Los clientes
+  // ya registrados NO se tocan: autorización, login, consentimiento, token
+  // y revocación siguen exactamente igual. Y ningún cliente nuevo recibe
+  // scopes de escritura: el alta es siempre de SOLO LECTURA.
+  const READ_ONLY_SCOPES = KNOWN_SCOPES.filter((s) => !s.includes("write"));
+  const registrationAuthorized = (req: OAuthRequest): boolean => {
+    const expected = config.registrationAdminToken;
+    if (!expected) return false;
+    const authz = req.header("authorization") ?? "";
+    if (!authz.startsWith("Bearer ")) return false;
+    const presented = Buffer.from(authz.slice("Bearer ".length));
+    const expectedBuf = Buffer.from(expected);
+    return (
+      presented.length === expectedBuf.length &&
+      timingSafeEqual(presented, expectedBuf)
+    );
+  };
+  const registrationClosed = (): OAuthResponse | undefined =>
+    config.registrationAdminToken
+      ? undefined
+      : json(404, {
+          error: "not_found",
+          error_description: "El registro de clientes está cerrado.",
+        });
+  const registrationForbidden = (): OAuthResponse =>
+    json(401, {
+      error: "unauthorized",
+      error_description:
+        "La administración de clientes requiere el token de administración de la casa.",
+    });
+
   post("/oauth/register", async (req) => {
+    const closed = registrationClosed();
+    if (closed) return closed;
+    if (!registrationAuthorized(req)) return registrationForbidden();
     const body = (req.body ?? {}) as Record<string, unknown>;
     const redirectUris = Array.isArray(body.redirect_uris)
       ? body.redirect_uris.filter((u): u is string => typeof u === "string")
@@ -194,15 +233,45 @@ export function createOAuthHandlers(deps: OAuthDeps): OAuthRoute[] {
         : "none";
     const wantsSecret = authMethod === "client_secret_basic" || authMethod === "client_secret_post";
     const secret = wantsSecret ? randomToken(32) : undefined;
+    // client_id explícito (SOLO por esta vía administrativa): hace falta
+    // cuando la aplicación del cliente ya quedó configurada con un ID
+    // concreto antes del alta — p. ej., el conector de Claude del piloto
+    // Brazil Signs, donde la usuaria tecleó como Client ID la llave que
+    // se le entregó (su usuario del piloto). Sin este campo, el alta
+    // genera `cfsif_<uuid>` como siempre. Formato conservador (seguro en
+    // URL, sin «/» ni espacios) y sin pisar un cliente ya registrado.
+    let explicitClientId: string | undefined;
+    if (body.client_id !== undefined) {
+      if (
+        typeof body.client_id !== "string" ||
+        !/^[A-Za-z0-9._~-]{3,128}$/.test(body.client_id)
+      ) {
+        return json(400, {
+          error: "invalid_client_metadata",
+          error_description:
+            "client_id explícito no válido (3–128 caracteres: letras, dígitos, . _ ~ -).",
+        });
+      }
+      explicitClientId = body.client_id;
+      if (await store.getClient(explicitClientId)) {
+        return json(409, {
+          error: "invalid_client_metadata",
+          error_description: "Ese client_id ya está registrado.",
+        });
+      }
+    }
+    // Alta administrativa: SOLO LECTURA siempre. Lo pedido se cruza con
+    // los scopes de lectura; sin scope pedido, el alta lleva solo lectura.
     const requestedScopes = typeof body.scope === "string"
-      ? body.scope.split(" ").filter((s) => KNOWN_SCOPES.includes(s))
-      : [...KNOWN_SCOPES];
+      ? body.scope.split(" ").filter((s) => READ_ONLY_SCOPES.includes(s))
+      : [...READ_ONLY_SCOPES];
     const client = await store.registerClient({
+      ...(explicitClientId ? { clientId: explicitClientId } : {}),
       clientSecretHash: secret ? sha256(secret) : undefined,
       clientName: typeof body.client_name === "string" ? body.client_name : undefined,
       redirectUris,
       grantTypes: ["authorization_code", "refresh_token"],
-      scopes: requestedScopes.length ? requestedScopes : [...KNOWN_SCOPES],
+      scopes: requestedScopes.length ? requestedScopes : [...READ_ONLY_SCOPES],
     });
     return json(201, {
       client_id: client.clientId,
@@ -214,6 +283,27 @@ export function createOAuthHandlers(deps: OAuthDeps): OAuthRoute[] {
       scope: client.scopes.join(" "),
       token_endpoint_auth_method: authMethod,
     });
+  });
+
+  // ── Administración: baja de un cliente registrado ───────────────────────
+  // Misma compuerta que el alta (token de administración de la casa).
+  // Sirve para retirar clientes de prueba o dados de baja sin tocar el
+  // almacén a mano. No revoca tokens ya emitidos: la baja impide NUEVAS
+  // autorizaciones de ese cliente.
+  post("/oauth/admin/delete-client", async (req) => {
+    const closed = registrationClosed();
+    if (closed) return closed;
+    if (!registrationAuthorized(req)) return registrationForbidden();
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    const clientId = typeof body.client_id === "string" ? body.client_id : "";
+    if (!clientId) {
+      return json(400, {
+        error: "invalid_request",
+        error_description: "client_id es obligatorio.",
+      });
+    }
+    const deleted = await store.deleteClient(clientId);
+    return json(200, { deleted, client_id: clientId });
   });
 
   // ── Autorización: validación + pantalla de login ────────────────────────

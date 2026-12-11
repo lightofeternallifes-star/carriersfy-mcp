@@ -2,8 +2,13 @@
 
 Implementada el 2026-12-11 por orden de Juan («esto hay que atacarlo», hueco #1
 de la auditoría del video de @berninimosaas). Diseño de referencia: DISENO.md §10.
-**Estado: código completo y probado en local. SIN push y SIN desplegar** (ver
-«Qué falta para desplegar» al final).
+**Estado: ✅ EN PRODUCCIÓN desde el 2026-12-11** (orden de Juan 08:31 EST):
+fusionada la divergencia, corregida la suite de aislamiento (25/25 en Node
+y Worker), push a `main` (commit `6f388771`), Worker `0c1bf8f5` desplegado
+y verificación en vivo con tenant cero y Brazil Signs en verde — incluida
+la corrección de tres formas de la API real que el stub no reproducía
+(filtro `range` en leads, `startAfterDate` en conversaciones, epoch ms en
+citas). Reporte completo: `REPORTE-PRODUCCION-FASE-1.1.md`.
 
 ## Qué cambió, por tool
 

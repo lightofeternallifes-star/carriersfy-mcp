@@ -1,5 +1,14 @@
 # Despliegue en mcp.carriersfy.ai — runbook y estado
 
+**Estado (2026-12-11 ~08:5x EST): ✅ FASE 1.1 EN PRODUCCIÓN — Worker
+versión `0c1bf8f5-0596-4596-8506-d4c5ab7e6852`, código en `main` de
+GitHub commit `6f388771`.** Paginación por cursor + totales verificada en
+vivo con tenant cero y Brazil Signs (totales contrastados contra la API
+de HighLevel por vía directa: 669 leads / 786 conversaciones en BS,
+solape 0 entre páginas). Regresión completa en verde antes de desplegar
+(tsc, pagination 7/7, ghl 18/18, jwt 6/6, isolation 25/25 en Node y
+Worker). Reporte: `../../REPORTE-PRODUCCION-FASE-1.1.md`.
+
 **Estado (2026-12-01 21:31 EST): ✅ DESPLEGADO EN PRODUCCIÓN CON ALMACÉN
 COMPARTIDO — FLUJO OAUTH FIABLE.**
 Token nuevo «Bodhify Workers Deploy» creado por Juan y guardado en el
